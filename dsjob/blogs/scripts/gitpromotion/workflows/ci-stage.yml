@@ -1,0 +1,22 @@
+# Copy to .github/workflows/ci-stage.yml on the Dev branch. The scripts and ci/pipeline.env must be on that branch too.
+# Starts when the Dev branch changes.
+# Pulls Dev into the CI project, checks it, then opens a pull request Dev -> QA.
+# Needs the repository secret GIT_TOKEN and the file ci/pipeline.env.
+name: ci-stage
+on:
+  push:
+    branches: [Dev]    # your Dev branch name; same as CI_BRANCH in pipeline.env
+concurrency:
+  group: datastage-ci
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: [self-hosted]           
+    timeout-minutes: 120
+    env:
+      GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
+      CPDCTL_PROFILE: YOUR_CPDCTL_PROFILE   # the cpdctl profile signed in on the runner
+      PIPELINE_ENV: ${{ github.workspace }}/ci/pipeline.env
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/cicd/ci_stage.sh
