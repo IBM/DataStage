@@ -1,0 +1,22 @@
+# Copy to .github/workflows/qa-stage.yml on the QA branch. The scripts and ci/pipeline.env must be on that branch too.
+# Starts when the QA branch changes (a person merged the Dev -> QA pull request).
+# Pulls QA into the QA project, checks it, then opens a pull request QA -> Prod.
+# Needs the repository secret GIT_TOKEN and the file ci/pipeline.env (no secrets in it).
+name: qa-stage
+on:
+  push:
+    branches: [QA]    # your QA branch name; same as QA_BRANCH in pipeline.env
+concurrency:
+  group: datastage-qa
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: [self-hosted]            
+    timeout-minutes: 120
+    env:
+      GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
+      CPDCTL_PROFILE: YOUR_CPDCTL_PROFILE   # the cpdctl profile signed in on the runner
+      PIPELINE_ENV: ${{ github.workspace }}/ci/pipeline.env
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/cicd/qa_stage.sh

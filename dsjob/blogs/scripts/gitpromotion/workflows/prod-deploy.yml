@@ -1,0 +1,23 @@
+# Copy to .github/workflows/prod-deploy.yml on the Prod branch. The scripts and ci/pipeline.env must be on that branch too.
+# Starts when the Prod branch changes (a person merged the QA -> Prod pull request).
+# Stops without changing anything if a job is running in the Prod project.
+# Otherwise pulls Prod into the Prod project and checks it.
+# Needs the repository secret GIT_TOKEN and the file ci/pipeline.env (no secrets in it).
+name: prod-deploy
+on:
+  push:
+    branches: [Prod]    # your Prod branch name; same as PROD_BRANCH in pipeline.env
+concurrency:
+  group: datastage-prod
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: [self-hosted]           
+    timeout-minutes: 240
+    env:
+      GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
+      CPDCTL_PROFILE: YOUR_CPDCTL_PROFILE   # the cpdctl profile signed in on the runner
+      PIPELINE_ENV: ${{ github.workspace }}/ci/pipeline.env
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/cicd/prod_deploy.sh
