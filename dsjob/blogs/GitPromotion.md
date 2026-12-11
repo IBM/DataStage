@@ -2,6 +2,8 @@
 
 This blog shows how to move DataStage work from development to production in a controlled way. You commit your development project to Git. After that, GitHub Actions checks the work in a CI project, then in a QA project, and finally updates the production project. People approve each step by merging a pull request.
 
+If you use GitLab instead of GitHub, the flow is the same. Read this page for the idea, then follow [Using GitLab CI instead of GitHub Actions](#using-gitlab-ci-instead-of-github-actions) at the end.
+
 ## What it does
 
 You commit your Dev project to the `Dev` branch. After that, each step starts the next one:
@@ -223,3 +225,138 @@ Nothing is pulled or compiled. When the jobs finish, re-run the failed workflow 
 - There is no rollback, no schedule handling and no change window in these scripts. Prod is protected by the pull request review and the running-jobs check.
 - Parameter sets and other settings that differ per environment are not changed by the scripts. Handle them with your usual process before the pull.
 - The output formats the scripts read were checked against `cpdctl` 1.10.50. Other versions may print differently.
+
+## Using GitLab CI instead of GitHub Actions
+
+The flow, the `cpdctl` commands and the checks are the same. Only the Git host parts change:
+
+- GitLab has **merge requests** where GitHub has pull requests. The scripts open a merge request `Dev` to `QA`, then `QA` to `Prod`.
+- One file, `.gitlab-ci.yml`, with three jobs, replaces the three GitHub workflow files.
+- The scripts that talk to GitLab are in `scripts/gitlab`. The settings file is `ci/pipeline.gitlab.env`.
+
+## GitLab steps
+
+**1. Repository and branches.** In GitLab, create a project and give it a first commit. Then create the branches `Dev`, `QA` and `Prod`.
+
+**2. Git integration in the four projects.** Do [step 2](#step-2-turn-on-git-integration-in-the-four-projects) above, with these changes:
+
+- **Platform:** GitLab.
+- **Personal access token:** a GitLab token with read and write access to the repository.
+- **Repository URL:** for example `https://gitlab.com/<group>/<project>.git`.
+
+Use the same branch for each project as in the table above. If you prefer the CLI to the UI, `git-configure` does the same with `--git-provider gitlab`. See [Git Integration](GitIntegration.md) for the options.
+
+**3. Runner machine.** Prepare the machine as in [step 3](#step-3-prepare-the-runner-machine) above (tools, signed-in `cpdctl` profile, check with `list-projects`). Then install the GitLab runner:
+
+1. In the project, go to **Settings > CI/CD > Runners > New project runner**. Under **Tags**, enter `datastage`. Create the runner and copy the token that starts with `glrt-`.
+2. Install the [GitLab Runner](https://docs.gitlab.com/runner/install/) and register it with the shell executor:
+
+   ```bash
+   gitlab-runner register --non-interactive --url https://gitlab.com/ --token glrt-... --executor shell
+   ```
+
+   Do not pass `--tag-list`, `--locked` or `--run-untagged`. A runner made in the UI keeps those settings in GitLab, and registration fails if you set them here.
+3. A shell runner does not load your shell profile. If `cpdctl` or `jq` is not in a standard folder, add `--env "PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"`, with the folders that hold them. If your `cpdctl` setup uses an encryption key file, add `--env "CPDCTL_ENCRYPTION_KEY_PATH=<path>"` too.
+4. Start it with `gitlab-runner run` and keep it running. If it is not running, the job waits for ever and shows no log.
+
+**4. Token as a CI/CD variable.** The scripts read branches and open merge requests, so they need a GitLab token.
+
+&emsp;**4.1** In the project, go to **Settings > Access tokens**. Create a token with the role **Maintainer**, the scope **api** and an expiry date. Copy it. It starts with `glpat-`.
+
+&emsp;**4.2** Go to **Settings > CI/CD > Variables > Add variable**. Name it `GIT_TOKEN` and paste the token. Turn **Mask variable** on. Leave **Protect variable** off. A protected variable is only given to protected branches, so on a normal branch the job would say `GIT_TOKEN is not set`.
+
+**5. Get the files and edit them.** You edit 2 files:
+
+```
+EDIT these 2 files:
+  ci/pipeline.gitlab.env
+  workflows/gitlab-ci.yml
+
+DO NOT edit these 4 files (use them as they are):
+  scripts/gitlab/ci_stage.sh
+  scripts/gitlab/qa_stage.sh
+  scripts/gitlab/prod_deploy.sh
+  scripts/gitlab/lib/common.sh
+```
+
+In `ci/pipeline.gitlab.env`, set `GL_REPO` and check the rest:
+
+```bash
+GL_REPO="group/project"                   # subgroups allowed: group/subgroup/project
+GL_API="https://gitlab.com/api/v4"        # self-managed GitLab: https://<host>/api/v4
+GIT_FOLDER=""                             # the folder from step 2; empty = repo root
+
+CI_PROJECT="CI";     CI_BRANCH="Dev"
+QA_PROJECT="QA";     QA_BRANCH="QA"
+PROD_PROJECT="Prod"; PROD_BRANCH="Prod"
+```
+
+In `workflows/gitlab-ci.yml`, check these lines. Leave the rest as it is:
+
+```yaml
+  CPDCTL_PROFILE: "YOUR_CPDCTL_PROFILE"   # replace with the profile name from step 3
+  tags: [datastage]                       # the tag you gave the runner
+  - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "Dev"'   # your branch name; same in pipeline.gitlab.env
+```
+
+The `rules:` line is in each of the three jobs: `Dev` for `ci-stage`, `QA` for `qa-stage` and `Prod` for `prod-deploy`.
+
+All three jobs share one lock, `resource_group: datastage`. Only one of them runs at a time.
+
+**6. Put the files on the branches.** GitLab reads `.gitlab-ci.yml` from the branch that was pushed, so put the files on all three branches. The GitLab file must be named `.gitlab-ci.yml` and sit at the root of the repository.
+
+```bash
+git clone https://gitlab.com/<group>/<project>.git && cd <project>
+for b in Dev QA Prod; do
+  git checkout $b
+  cp /path/to/gitpromotion/workflows/gitlab-ci.yml .gitlab-ci.yml
+  mkdir -p ci scripts
+  cp /path/to/gitpromotion/ci/pipeline.gitlab.env ci/
+  cp -R /path/to/gitpromotion/scripts/gitlab scripts/
+  git add .gitlab-ci.yml ci scripts
+  git commit -m "add promotion files [skip ci]"
+  git push origin $b
+done
+```
+
+`[skip ci]` in the commit message stops these pushes from starting a pipeline. Do this before your first project commit.
+
+### Run it on GitLab
+
+Commit your development project to the `Dev` branch, as in [Run it](#run-it) above. The push starts `ci-stage`. Watch it in **Build > Pipelines**. This is the log of a CI run (the project and names are from our test project):
+
+```
+12:16:37 [INFO ] checking Dev at f7a0b06d7a2bba35f29647e52b8c286b6f73b483
+12:16:37 [STEP ] CI <- branch Dev
+12:16:57 [PASS ] pull Dev -> CI: 1 imported, 0 failed
+12:17:02 [PASS ] compile CI: 0 errors
+12:17:11 [PASS ] validate-flow: 1 flow(s) OK
+12:17:11 [PASS ] validate-job: 0 job(s) OK
+12:17:13 [PASS ] opened MR !1 Dev -> QA: https://gitlab.com/<group>/<project>/-/merge_requests/1
+```
+
+Open the merge request from the link, or from **Merge requests** in the project. Merge it only if the checks passed. The merge is a push to `QA`, so `qa-stage` starts and opens a merge request `QA` to `Prod`. Merge that one the same way. It starts `prod-deploy`:
+
+```
+12:24:39 [STEP ] running jobs in Prod
+12:24:43 [PASS ] no job is running in Prod
+12:24:44 [INFO ] deploying Prod at f273737f6078191ff45f3e184ea117ef2f96ec29
+12:24:44 [STEP ] Prod <- branch Prod
+12:25:02 [PASS ] pull Prod -> Prod: 1 imported, 0 failed
+12:25:06 [PASS ] compile Prod: 0 errors
+12:25:15 [PASS ] validate-flow: 1 flow(s) OK
+12:25:15 [PASS ] validate-job: 0 job(s) OK
+12:25:15 [PASS ] Prod updated at f273737
+```
+
+If a merge request for the same branches is already open, the script reuses it. If the target branch already has everything, it says `nothing to promote`. Before it changes Prod, `prod-deploy` stops if any job run is active, as described in [Prod and running jobs](#prod-and-running-jobs). To run it again after the jobs finish, open the job in **Build > Jobs** and select **Retry**.
+
+### GitLab troubleshooting
+
+- **The job stays Pending or shows no log.** The runner is not running, or its tag does not match. Start `gitlab-runner run`. The runner needs the tag `datastage`, the same as in `.gitlab-ci.yml`.
+
+### Good to know on GitLab
+
+- Anyone who can push to the three branches can run code on your runner and use `GIT_TOKEN`. In GitLab, protect `QA` and `Prod` so that a merge request and approval are required.
+- A project token is limited to one project, so it is safer than a personal token. It stops working on its expiry date.
+- The [Good to know](#good-to-know) list above applies as it is.
