@@ -1,0 +1,37 @@
+# Copy to the root of the repository as .gitlab-ci.yml on the Dev, QA and Prod branches.
+# The scripts (scripts/gitlab/) and ci/pipeline.gitlab.env must be on those branches too.
+#
+#   push to Dev  -> ci-stage:    pull Dev into the CI project, check it, open a merge request Dev -> QA
+#   push to QA   -> qa-stage:    pull QA into the QA project, check it, open a merge request QA -> Prod
+#   push to Prod -> prod-deploy: stop if a job is running in Prod; else pull Prod into the Prod project and check it
+#
+# Needs the CI/CD variable GIT_TOKEN (a GitLab token) and the file ci/pipeline.gitlab.env.
+
+variables:
+  PIPELINE_ENV: "$CI_PROJECT_DIR/ci/pipeline.gitlab.env"
+  CPDCTL_PROFILE: "YOUR_CPDCTL_PROFILE"       # the cpdctl profile signed in on the runner
+
+default:
+  tags: [datastage]                           # the tag you gave the runner
+  timeout: 2h
+
+ci-stage:
+  resource_group: datastage
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "Dev"'    # your Dev branch name, same as CI_BRANCH in pipeline.gitlab.env
+  script:
+    - bash scripts/gitlab/ci_stage.sh
+
+qa-stage:
+  resource_group: datastage
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "QA"'     # same as QA_BRANCH in pipeline.gitlab.env
+  script:
+    - bash scripts/gitlab/qa_stage.sh
+
+prod-deploy:
+  resource_group: datastage
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "Prod"'   # same as PROD_BRANCH in pipeline.gitlab.env
+  script:
+    - bash scripts/gitlab/prod_deploy.sh
